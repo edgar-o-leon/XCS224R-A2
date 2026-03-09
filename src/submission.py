@@ -136,6 +136,44 @@ class ACAgent:
         obs, action, reward, discount, next_obs = utils.to_torch(batch, self.device)
 
         # *** START CODE HERE ***
+        #sample next actions from current policy
+        with torch.no_grad():
+            next_dist = self.actor(next_obs)
+            next_action = next_dist.sample(clip=None)
+
+            #compute target Q-values from target critics
+            target_qs = self.critic_target(next_obs, next_action)
+            target_qs = torch.cat(target_qs, dim=1)  # [batch, num_critics]
+
+            #rand sample two critics for min reduction
+            idx = torch.randperm(target_qs.shape[1])[:2]
+            min_target_q = torch.min(target_qs[:, idx[0]], target_qs[:, idx[1]])
+
+            #Bellman target
+            y = reward + discount * min_target_q.unsqueeze(1)
+
+        #critic predictions
+        current_qs = self.critic(obs, action)  # list of [batch,1]
+
+        critic_loss = 0
+        for q in current_qs:
+            critic_loss += F.mse_loss(q, y.detach())
+
+        #optimize critic
+        self.critic_opt.zero_grad()
+        critic_loss.backward()
+        self.critic_opt.step()
+
+        #update target critics
+        with torch.no_grad():
+            for param, target_param in zip(self.critic.parameters(),
+                                           self.critic_target.parameters()):
+                target_param.data.mul_(1 - self.critic_target_tau)
+                target_param.data.add_(self.critic_target_tau * param.data)
+
+        metrics["critic_loss"] = critic_loss.item()
+        metrics["target_q_mean"] = y.mean().item()
+
         # *** END CODE HERE ***
 
         #####################
@@ -168,6 +206,25 @@ class ACAgent:
         obs, _, _, _, _ = utils.to_torch(batch, self.device)
 
         # *** START CODE HERE ***
+
+        #sampling actions from actor
+        dist = self.actor(obs)
+        action = dist.sample(clip=None)
+
+        #Q-values for these actions
+        q_values = self.critic(obs, action)
+        q_values = torch.cat(q_values, dim=1)  # [batch, num_critics]
+
+        #objective: maximize Q → minimize negative Q
+        actor_loss = -(q_values.mean())
+
+        self.actor_opt.zero_grad()
+        actor_loss.backward()
+        self.actor_opt.step()
+
+        metrics["actor_loss"] = actor_loss.item()
+
+       
         # *** END CODE HERE ***
 
         return metrics
@@ -200,6 +257,20 @@ class ACAgent:
         obs, action, _, _, _ = utils.to_torch(batch, self.device)
 
         # *** START CODE HERE ***
+
+        dist = self.actor(obs)
+        log_prob = dist.log_prob(action)
+
+        #bc cloning loss: maximize log π(a|o)
+        bc_loss = -log_prob.mean()
+
+        self.actor_opt.zero_grad()
+        bc_loss.backward()
+        self.actor_opt.step()
+
+        metrics["bc_loss"] = bc_loss.item()
+
+        
         # *** END CODE HERE ***
 
         return metrics
